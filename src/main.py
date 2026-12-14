@@ -1,3 +1,4 @@
+
 import cv2
 import os
 import csv
@@ -9,22 +10,38 @@ from ultralytics import YOLO
 # 1. LOAD MODEL
 # ==========================================
 
-MODEL_PATH = "runs/detect/train/weights/best.pt"
-
+MODEL_PATH = "runs/detect/runs/detect/train_7class/weights/best.pt"
 model = YOLO(MODEL_PATH)
 
 
 # ==========================================
-# 2. INPUT VIDEO
+# 2. SELECT VIDEO INPUT
 # ==========================================
 
-VIDEO_PATH = "videos/elephant1.mp4"
+print("\n========== WILDLIFE DETECTION ==========")
+print("1. MP4 Video")
+print("2. Live Mobile Camera")
 
-cap = cv2.VideoCapture(VIDEO_PATH)
+choice = input("Select input (1 or 2): ").strip()
+
+if choice == "1":
+    VIDEO_SOURCE = "videos/elephant1.mp4"
+    LIVE_MODE = False
+
+elif choice == "2":
+    VIDEO_SOURCE =  "http://10.12.21.11:8080/video"
+    LIVE_MODE = True
+
+else:
+    print("Invalid selection!")
+    raise SystemExit
+
+
+cap = cv2.VideoCapture(VIDEO_SOURCE)
 
 if not cap.isOpened():
-    print("ERROR: Could not open video.")
-    exit()
+    print("ERROR: Could not open video source.")
+    raise SystemExit
 
 
 # ==========================================
@@ -35,7 +52,15 @@ width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
 height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 fps = cap.get(cv2.CAP_PROP_FPS)
 
-print("Video opened successfully!")
+if width <= 0 or height <= 0:
+    print("ERROR: Could not read video dimensions.")
+    cap.release()
+    raise SystemExit
+
+if fps <= 0 or fps > 120:
+    fps = 20.0
+
+print("\nVideo opened successfully!")
 print(f"Resolution: {width} x {height}")
 print(f"FPS: {fps}")
 
@@ -46,6 +71,7 @@ print(f"FPS: {fps}")
 
 os.makedirs("outputs/alerts", exist_ok=True)
 os.makedirs("outputs", exist_ok=True)
+os.makedirs("runs/detect", exist_ok=True)
 
 
 # ==========================================
@@ -55,11 +81,8 @@ os.makedirs("outputs", exist_ok=True)
 CSV_PATH = "outputs/alerts.csv"
 
 if not os.path.exists(CSV_PATH):
-
     with open(CSV_PATH, "w", newline="") as file:
-
         writer = csv.writer(file)
-
         writer.writerow([
             "Time",
             "Animal",
@@ -73,16 +96,20 @@ if not os.path.exists(CSV_PATH):
 # 6. OUTPUT VIDEO
 # ==========================================
 
-OUTPUT_VIDEO = "runs/detect/final_output.mp4"
+if LIVE_MODE:
+    OUTPUT_VIDEO = None
+    out = None
+else:
+    OUTPUT_VIDEO = "runs/detect/final_output.mp4"
 
-fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
 
-out = cv2.VideoWriter(
-    OUTPUT_VIDEO,
-    fourcc,
-    fps,
-    (width, height)
-)
+    out = cv2.VideoWriter(
+        OUTPUT_VIDEO,
+        fourcc,
+        fps,
+        (width, height)
+    )
 
 
 # ==========================================
@@ -107,315 +134,239 @@ alerted_ids = set()
 # 9. PROCESS VIDEO
 # ==========================================
 
-while True:
+print("\nStarting wildlife detection...")
+print("Press Q to stop.\n")
 
-    ret, frame = cap.read()
+try:
 
-    if not ret:
-        break
+    while True:
 
+        ret, frame = cap.read()
 
-    # --------------------------------------
-    # YOLO + BYTETRACK
-    # --------------------------------------
-
-    results = model.track(
-        frame,
-        persist=True,
-        tracker="bytetrack.yaml",
-        conf=0.25,
-        verbose=False
-    )
-
-
-    # ======================================
-    # DRAW RESTRICTED ZONE
-    # ======================================
-
-    cv2.rectangle(
-        frame,
-        (zone_x1, zone_y1),
-        (zone_x2, zone_y2),
-        (0, 0, 255),
-        3
-    )
-
-    cv2.putText(
-        frame,
-        "RESTRICTED ZONE",
-        (zone_x1, zone_y1 - 10),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.7,
-        (0, 0, 255),
-        2
-    )
-
-
-    # ======================================
-    # PROCESS DETECTIONS
-    # ======================================
-
-    if results[0].boxes is not None:
-
-        boxes = results[0].boxes
-
-        for box in boxes:
-
-            # --------------------------------
-            # Bounding box
-            # --------------------------------
-
-            x1, y1, x2, y2 = map(
-                int,
-                box.xyxy[0].tolist()
-            )
-
-
-            # --------------------------------
-            # Class
-            # --------------------------------
-
-            cls_id = int(box.cls[0])
-
-
-            # --------------------------------
-            # Confidence
-            # --------------------------------
-
-            confidence = float(box.conf[0])
-
-
-            # --------------------------------
-            # Tracking ID
-            # --------------------------------
-
-            if box.id is not None:
-
-                track_id = int(box.id[0])
-
+        if not ret:
+            if LIVE_MODE:
+                print("Camera frame unavailable. Retrying...")
+                continue
             else:
+                break
 
-                track_id = -1
+        # --------------------------------------
+        # YOLO + BYTETRACK
+        # --------------------------------------
 
+        results = model.track(
+            frame,
+            persist=True,
+            tracker="bytetrack.yaml",
+            conf=0.25,
+            verbose=False
+        )
 
-            # --------------------------------
-            # Animal name
-            # --------------------------------
+        # ======================================
+        # DRAW RESTRICTED ZONE
+        # ======================================
 
-            animal_name = model.names[cls_id]
+        cv2.rectangle(
+            frame,
+            (zone_x1, zone_y1),
+            (zone_x2, zone_y2),
+            (0, 0, 255),
+            3
+        )
 
+        cv2.putText(
+            frame,
+            "RESTRICTED ZONE",
+            (zone_x1, max(25, zone_y1 - 10)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            (0, 0, 255),
+            2
+        )
 
-            # =================================
-            # CENTER OF ANIMAL
-            # =================================
+        # ======================================
+        # PROCESS DETECTIONS
+        # ======================================
 
-            center_x = (x1 + x2) // 2
-            center_y = (y1 + y2) // 2
+        if results[0].boxes is not None:
 
+            boxes = results[0].boxes
 
-            # =================================
-            # CHECK RESTRICTED ZONE
-            # =================================
+            for box in boxes:
 
-            inside_zone = (
+                x1, y1, x2, y2 = map(
+                    int,
+                    box.xyxy[0].tolist()
+                )
 
-                zone_x1 <= center_x <= zone_x2
+                cls_id = int(box.cls[0])
+                confidence = float(box.conf[0])
 
-                and
+                if box.id is not None:
+                    track_id = int(box.id[0])
+                else:
+                    track_id = -1
 
-                zone_y1 <= center_y <= zone_y2
+                animal_name = model.names[cls_id]
 
-            )
+                center_x = (x1 + x2) // 2
+                center_y = (y1 + y2) // 2
 
+                inside_zone = (
+                    zone_x1 <= center_x <= zone_x2
+                    and
+                    zone_y1 <= center_y <= zone_y2
+                )
 
-            # =================================
-            # NORMAL BOUNDING BOX
-            # =================================
-
-            cv2.rectangle(
-                frame,
-                (x1, y1),
-                (x2, y2),
-                (0, 255, 0),
-                2
-            )
-
-
-            # =================================
-            # LABEL
-            # =================================
-
-            label = (
-                f"{animal_name} "
-                f"{confidence:.2f} "
-                f"ID:{track_id}"
-            )
-
-            cv2.putText(
-                frame,
-                label,
-                (x1, y1 - 10),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.6,
-                (0, 255, 0),
-                2
-            )
-
-
-            # =================================
-            # ALERT
-            # =================================
-
-            if inside_zone:
-
-                # Red bounding box
+                # Normal bounding box
 
                 cv2.rectangle(
                     frame,
                     (x1, y1),
                     (x2, y2),
-                    (0, 0, 255),
-                    3
+                    (0, 255, 0),
+                    2
                 )
 
-
-                # Alert message
+                label = (
+                    f"{animal_name} "
+                    f"{confidence:.2f} "
+                    f"ID:{track_id}"
+                )
 
                 cv2.putText(
                     frame,
-                    "ALERT! ANIMAL IN ZONE",
-                    (30, 50),
+                    label,
+                    (x1, max(20, y1 - 10)),
                     cv2.FONT_HERSHEY_SIMPLEX,
-                    1,
-                    (0, 0, 255),
-                    3
+                    0.6,
+                    (0, 255, 0),
+                    2
                 )
 
-
                 # =================================
-                # SAVE ALERT ONLY ONCE PER ID
+                # ALERT
                 # =================================
 
-                if (
-                    track_id != -1
-                    and
-                    track_id not in alerted_ids
-                ):
+                if inside_zone:
 
-                    alerted_ids.add(track_id)
-
-
-                    # Current time
-
-                    current_time = datetime.now()
-
-                    time_string = current_time.strftime(
-                        "%Y-%m-%d %H:%M:%S"
+                    cv2.rectangle(
+                        frame,
+                        (x1, y1),
+                        (x2, y2),
+                        (0, 0, 255),
+                        3
                     )
 
-
-                    # Screenshot filename
-
-                    filename = (
-                        f"alert_{track_id}_"
-                        f"{current_time.strftime('%Y%m%d_%H%M%S')}.jpg"
+                    cv2.putText(
+                        frame,
+                        "ALERT! ANIMAL IN ZONE",
+                        (30, 50),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        1,
+                        (0, 0, 255),
+                        3
                     )
 
+                    if (
+                        track_id != -1
+                        and track_id not in alerted_ids
+                    ):
 
-                    screenshot_path = os.path.join(
-                        "outputs/alerts",
-                        filename
-                    )
+                        alerted_ids.add(track_id)
 
+                        current_time = datetime.now()
 
-                    # Save screenshot
+                        time_string = current_time.strftime(
+                            "%Y-%m-%d %H:%M:%S"
+                        )
 
-                    cv2.imwrite(
-                        screenshot_path,
-                        frame
-                    )
+                        filename = (
+                            f"alert_{track_id}_"
+                            f"{current_time.strftime('%Y%m%d_%H%M%S')}.jpg"
+                        )
 
+                        screenshot_path = os.path.join(
+                            "outputs/alerts",
+                            filename
+                        )
 
-                    # =================================
-                    # SAVE EVENT TO CSV
-                    # =================================
+                        cv2.imwrite(
+                            screenshot_path,
+                            frame
+                        )
 
-                    with open(
-                        CSV_PATH,
-                        "a",
-                        newline=""
-                    ) as file:
+                        with open(
+                            CSV_PATH,
+                            "a",
+                            newline=""
+                        ) as file:
 
-                        writer = csv.writer(file)
+                            writer = csv.writer(file)
 
-                        writer.writerow([
-                            time_string,
-                            animal_name,
-                            track_id,
-                            round(confidence, 2),
-                            "Zone Entry"
-                        ])
+                            writer.writerow([
+                                time_string,
+                                animal_name,
+                                track_id,
+                                round(confidence, 2),
+                                "Zone Entry"
+                            ])
 
+                        print("\n🚨 ALERT GENERATED")
+                        print(f"Animal     : {animal_name}")
+                        print(f"Track ID   : {track_id}")
+                        print(f"Confidence : {confidence:.2f}")
+                        print(f"Time       : {time_string}")
+                        print(f"Screenshot : {screenshot_path}")
 
-                    print()
-                    print("================================")
-                    print("🚨 ALERT GENERATED")
-                    print("================================")
-                    print(f"Animal     : {animal_name}")
-                    print(f"Track ID   : {track_id}")
-                    print(f"Confidence : {confidence:.2f}")
-                    print(f"Time       : {time_string}")
-                    print(f"Screenshot : {screenshot_path}")
-                    print("================================")
+        # ======================================
+        # DISPLAY VIDEO
+        # ======================================
 
+        cv2.imshow(
+            "Wildlife Detection - Final System",
+            frame
+        )
 
-    # ======================================
-    # DISPLAY VIDEO
-    # ======================================
+        # ======================================
+        # SAVE MP4 OUTPUT
+        # ======================================
 
-    cv2.imshow(
-        "Wildlife Detection - Final System",
-        frame
-    )
+        if out is not None:
+            out.write(frame)
 
+        # ======================================
+        # PRESS Q TO STOP
+        # ======================================
 
-    # ======================================
-    # SAVE OUTPUT VIDEO
-    # ======================================
+        if cv2.waitKey(1) & 0xFF == ord("q"):
+            break
 
-    out.write(frame)
+finally:
 
+    # ==========================================
+    # 10. CLEANUP
+    # ==========================================
 
-    # ======================================
-    # PRESS Q TO STOP
-    # ======================================
+    cap.release()
 
-    if cv2.waitKey(1) & 0xFF == ord("q"):
-        break
+    if out is not None:
+        out.release()
 
-
-# ==========================================
-# 10. CLEANUP
-# ==========================================
-
-cap.release()
-
-out.release()
-
-cv2.destroyAllWindows()
+    cv2.destroyAllWindows()
 
 
 # ==========================================
 # 11. FINAL MESSAGE
 # ==========================================
 
-print()
-print("================================")
-print("FINAL SYSTEM COMPLETED")
+print("\n================================")
+print("WILDLIFE DETECTION STOPPED")
 print("================================")
 
-print(f"Output video : {OUTPUT_VIDEO}")
-print(f"Alert images : outputs/alerts/")
+if OUTPUT_VIDEO:
+    print(f"Output video : {OUTPUT_VIDEO}")
+
+print("Alert images : outputs/alerts/")
 print(f"Event log    : {CSV_PATH}")
-
 print("================================")
